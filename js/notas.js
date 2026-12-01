@@ -4,6 +4,19 @@
    Clicou em EMITIDA → sai das pendentes e vai para EMITIDAS (com data e nº).
    O sistema só controla; a nota é emitida fora dele.
    ========================================================================== */
+/* CPF do responsável financeiro de cada parcela (busca em lote: matrícula → responsável) */
+async function anexarCPF(linhas) {
+  const ids = [...new Set(linhas.map((x) => x.matricula_id).filter(Boolean))];
+  const lote = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
+  const mat = {}, cpf = {};
+  for (const l of lote(ids, 150)) { const { data } = await sb.from("matriculas").select("id,resp_financeiro_id").in("id", l); (data || []).forEach((m) => (mat[m.id] = m.resp_financeiro_id)); }
+  const rids = [...new Set(Object.values(mat).filter(Boolean))];
+  for (const l of lote(rids, 150)) { const { data } = await sb.from("responsaveis").select("id,cpf").in("id", l); (data || []).forEach((r) => (cpf[r.id] = r.cpf)); }
+  linhas.forEach((x) => (x.resp_cpf = cpf[mat[x.matricula_id]] || ""));
+  return linhas;
+}
+const cpfCel = (x) => (x.resp_cpf ? fmtCPF(x.resp_cpf) : '<span class="muted small">não cadastrado</span>');
+
 const mesRef = (d) => { const t = mesAno(d); return t ? t[0].toUpperCase() + t.slice(1) : ""; };
 
 rota("notas", async (main, _, p) => {
@@ -15,7 +28,7 @@ rota("notas", async (main, _, p) => {
     <div class="bar-tools">
       <select id="nAno">${opts(["", ...[S.anoAtual - 2, S.anoAtual - 1, S.anoAtual, S.anoAtual + 1].map(String)].map((x) => [x, x || "Todos os anos"]), ano)}</select>
       <select id="nMes">${opts(MESES.map((m, i) => [String(i + 1), m[0].toUpperCase() + m.slice(1)]), mes, "Todos os meses")}</select>
-      <input id="nQ" class="grow" placeholder="Aluno ou responsável" value="${esc(p.q || "")}">
+      <input id="nQ" class="grow" placeholder="Aluno, responsável ou CPF" value="${esc(p.q || "")}">
     </div>
     <div id="nKpis"></div>
     <div class="bar-tools"><span class="muted small" id="nCount"></span><div class="grow"></div>
@@ -35,11 +48,12 @@ rota("notas", async (main, _, p) => {
     return r;
   });
   if (mes && !ano) todos = todos.filter((x) => Number(x.vencimento.slice(5, 7)) === Number(mes));
+  await anexarCPF(todos).catch(() => {});
 
   let vis = [];
   const desenhar = () => {
     const t = normal($("#nQ").value);
-    const base = todos.filter((x) => !t || normal(`${x.aluno_nome} ${x.resp_nome || ""}`).includes(t));
+    const base = todos.filter((x) => !t || normal(`${x.aluno_nome} ${x.resp_nome || ""}`).includes(t) || (soDig(t).length >= 3 && soDig(x.resp_cpf).includes(soDig(t))));
     vis = base.filter((x) => (st === "pendente" ? !x.nf_emitida : st === "emitida" ? x.nf_emitida : true));
     const pend = base.filter((x) => !x.nf_emitida), emit = base.filter((x) => x.nf_emitida);
     const soma = (l) => l.reduce((s, x) => s + Number(x.valor_pago), 0);
@@ -55,11 +69,12 @@ rota("notas", async (main, _, p) => {
     const sel = fin && st !== "emitida";
     $("#nTab").innerHTML = `<div class="scroll"><table><thead><tr>
         ${sel ? '<th><input type="checkbox" id="nAll" style="width:auto"></th>' : ""}
-        <th>Aluno</th><th>Resp. financeiro</th>${S.escola ? "" : "<th>Escola</th>"}<th>Mês de referência</th><th class="num">Valor</th><th>Pagamento</th><th>Nota fiscal</th>${fin ? "<th></th>" : ""}</tr></thead><tbody>
+        <th>Aluno</th><th>Resp. financeiro</th><th>CPF do responsável</th>${S.escola ? "" : "<th>Escola</th>"}<th>Mês de referência</th><th class="num">Valor</th><th>Pagamento</th><th>Nota fiscal</th>${fin ? "<th></th>" : ""}</tr></thead><tbody>
       ${vis.map((x) => `<tr>
         ${sel ? `<td>${x.nf_emitida ? "" : `<input type="checkbox" class="nSel" value="${x.id}" style="width:auto">`}</td>` : ""}
         <td><a class="link" href="#/aluno/${x.aluno_id}?aba=financeiro">${esc(x.aluno_nome)}</a><div class="small muted">${esc(x.turma_nome || x.serie || "")} · parcela ${esc(numParcTxt(x))}</div></td>
         <td>${esc(x.resp_nome || "—")}</td>
+        <td style="white-space:nowrap">${cpfCel(x)}</td>
         ${S.escola ? "" : `<td>${esc(x.escola_nome)}</td>`}
         <td>${esc(mesRef(x.vencimento))}</td>
         <td class="num money">${money(x.valor_pago)}${Number(x.valor_pago) < Number(x.valor) ? `<div class="small muted">de ${money(x.valor)} (parcial)</div>` : ""}</td>
@@ -102,7 +117,7 @@ rota("notas", async (main, _, p) => {
   };
   $("#nQ").oninput = desenhar;
   desenhar();
-  const linhas = () => vis.map((x) => ({ Aluno: x.aluno_nome, "Resp. financeiro": x.resp_nome || "", Escola: x.escola_nome, "Mês de referência": mesRef(x.vencimento), Parcela: numParcTxt(x), "Valor pago": Number(x.valor_pago), "Data pagamento": dataBR(x.data_pagamento), "Nota fiscal": x.nf_emitida ? "EMITIDA" : "PENDENTE", "Data da NF": dataBR(x.nf_data), "Nº NF": x.nf_numero || "" }));
+  const linhas = () => vis.map((x) => ({ Aluno: x.aluno_nome, "Resp. financeiro": x.resp_nome || "", "CPF do responsável": x.resp_cpf ? fmtCPF(x.resp_cpf) : "", Escola: x.escola_nome, "Mês de referência": mesRef(x.vencimento), Parcela: numParcTxt(x), "Valor pago": Number(x.valor_pago), "Data pagamento": dataBR(x.data_pagamento), "Nota fiscal": x.nf_emitida ? "EMITIDA" : "PENDENTE", "Data da NF": dataBR(x.nf_data), "Nº NF": x.nf_numero || "" }));
   $("#nXl").onclick = () => exportXLSX(linhas(), `notas-fiscais-${st || "todas"}`);
   $("#nPdf").onclick = () => relatorioPDF(`Notas fiscais — ${st === "pendente" ? "pendentes" : st === "emitida" ? "emitidas" : "todas"}`, linhas().map((l) => ({ ...l, "Valor pago": money(l["Valor pago"]) })));
 });
