@@ -10,7 +10,7 @@ rota("boletos", async (main, _, p) => {
   const ano = Number(p.ano || hoje.slice(0, 4)), mes = Number(p.mes || hoje.slice(5, 7)), st = p.st || "";
   const mm = String(mes).padStart(2, "0"), ult = new Date(ano, mes, 0).getDate();
   main.innerHTML = pageHead("receipt", "Controle de boletos", "Mensalidades das matrículas ativas no mês escolhido e a situação do boleto de cada uma.") +
-    `<div class="tabs" id="bTabs">${[["", "Todos"], ["nao", "Não emitidos"], ["sim", "Emitidos"]].map(([k, t]) => `<button class="${k === st ? "on" : ""}" data-st="${k}">${t}</button>`).join("")}</div>
+    `<div class="tabs" id="bTabs">${[["", "Todos"], ["nao", "Não emitidos"], ["sim", "Emitidos"], ["subst", "A substituir"]].map(([k, t]) => `<button class="${k === st ? "on" : ""}" data-st="${k}">${t}</button>`).join("")}</div>
     <div class="bar-tools">
       <button class="btn sec sm" id="bAnt" title="Mês anterior"><i data-lucide="chevron-left"></i></button>
       <select id="bMes" style="width:auto">${opts(MESES.map((m, i) => [String(i + 1), m[0].toUpperCase() + m.slice(1)]), String(mes))}</select>
@@ -51,7 +51,8 @@ rota("boletos", async (main, _, p) => {
     const t = normal($("#bQ").value), td = t.replace(/[.\-\s]/g, "");
     const casa = (x) => !t || normal(`${x.aluno_nome} ${x.resp_nome || ""}`).includes(t) || (soDig(td).length >= 3 && soDig(x.resp_cpf).includes(soDig(td)));
     const base = parc.filter(casa);
-    vis = base.filter((x) => (st === "sim" ? x.boleto_emitido : st === "nao" ? !x.boleto_emitido : true));
+    vis = base.filter((x) => (st === "sim" ? x.boleto_emitido : st === "nao" ? !x.boleto_emitido : st === "subst" ? x.boleto_atualizar : true));
+    const subst = base.filter((x) => x.boleto_atualizar);
     const emit = base.filter((x) => x.boleto_emitido), pend = base.filter((x) => !x.boleto_emitido);
     const soma = (l) => l.reduce((s, x) => s + Number(x.valor), 0);
     const sem = semParcela.filter(casa);
@@ -59,7 +60,9 @@ rota("boletos", async (main, _, p) => {
       ${kpiCard({ ic: "receipt", cor: "blue", valor: base.length, rotulo: "Boletos do mês", detalhe: money(soma(base)) })}
       ${kpiCard({ ic: "check-circle-2", cor: "green", valor: emit.length, rotulo: "Emitidos", detalhe: money(soma(emit)) })}
       ${kpiCard({ ic: "clock", cor: "red", valor: pend.length, rotulo: "Não emitidos", detalhe: money(soma(pend)) })}</div>
+      ${subst.length && st !== "subst" ? `<div class="msg warn" style="margin-bottom:12px"><i data-lucide="refresh-cw"></i><div><b>${subst.length} boleto(s) emitido(s) com valor desatualizado</b> — a mensalidade mudou depois da emissão. Emita o boleto novo (ou atualize o título) no banco e clique em <b>Novo boleto emitido</b>. <a class="link" data-irsubst>Ver lista</a></div></div>` : ""}
       ${sem.length && st !== "sim" ? `<div class="msg warn" style="margin-bottom:12px"><i data-lucide="alert-triangle"></i><div><b>${sem.length} matrícula(s) ativa(s) sem mensalidade em ${esc(MESES[mes - 1])}/${ano}</b> — não há boleto a emitir até a mensalidade ser gerada no financeiro:<br>${sem.map((m) => `<a class="link" href="#/aluno/${m.aluno_id}?aba=financeiro">${esc(m.aluno_nome)}</a>`).join(", ")}</div></div>` : ""}`;
+    $$("[data-irsubst]").forEach((a) => (a.onclick = () => nav({ st: "subst" })));
     $("#bCount").textContent = `${vis.length} boleto(s)`;
     if (!vis.length) {
       $("#bTab").innerHTML = vazio(st === "nao" ? "Todos os boletos deste mês já foram emitidos." : "Nenhuma mensalidade neste mês.", st === "nao" ? "party-popper" : "receipt");
@@ -83,11 +86,12 @@ rota("boletos", async (main, _, p) => {
   };
   function botaoBoleto(x, edit) {
     const on = !!x.boleto_emitido, dica = on ? `Emitido em ${dataBR(x.boleto_data)}` : "Boleto ainda não emitido";
+    if (on && x.boleto_atualizar) return `<span class="tag warn" title="Valor mudou depois da emissão do boleto (emitido em ${esc(dataBR(x.boleto_data))})">SUBSTITUIR</span>${edit ? `<div style="margin-top:4px"><button type="button" class="btn sm" data-novo="${x.id}"><i data-lucide="check"></i>Novo boleto emitido</button></div>` : ""}`;
     if (!edit) return `<span class="tag ${on ? "ok" : "warn"}" title="${esc(dica)}">${on ? "EMITIDO" : "NÃO EMITIDO"}</span>`;
     return `<button type="button" class="sn ${on ? "on" : ""}" data-bol="${x.id}" title="${esc(dica)} — clique para alterar" style="min-width:118px"><span>${on ? "EMITIDO" : "NÃO EMITIDO"}</span></button>${on && x.boleto_data ? `<div class="small muted">${dataBR(x.boleto_data)}</div>` : ""}`;
   }
   async function salvar(ids, emitido) {
-    const upd = { boleto_emitido: emitido, boleto_data: emitido ? hojeISO() : null };
+    const upd = { boleto_emitido: emitido, boleto_data: emitido ? hojeISO() : null, boleto_atualizar: false };
     const { error } = await sb.from("parcelas").update(upd).in("id", ids);
     if (error) { toast(erroAmigavel(error), true); return false; }
     parc.forEach((x) => ids.includes(x.id) && Object.assign(x, upd));
@@ -99,6 +103,7 @@ rota("boletos", async (main, _, p) => {
       if (await salvar([x.id], !x.boleto_emitido)) { toast(x.boleto_emitido ? "Boleto marcado como emitido." : "Boleto marcado como não emitido."); desenhar(); }
       else b.disabled = false;
     }));
+    $$("button[data-novo]").forEach((b) => (b.onclick = async () => { b.disabled = true; if (await salvar([b.dataset.novo], true)) { toast("Boleto novo registrado."); desenhar(); } else b.disabled = false; }));
     const bm = $("#bMarcar");
     const conta = () => { if (!bm) return; const n = $$(".bSel:checked").length; bm.disabled = !n; bm.innerHTML = `<i data-lucide="check-check"></i>Marcar ${n || ""} selecionado(s) como emitido(s)`; icons(); };
     $$(".bSel").forEach((c) => (c.onchange = conta));
@@ -107,7 +112,7 @@ rota("boletos", async (main, _, p) => {
   }
   $("#bQ").oninput = desenhar;
   desenhar();
-  const linhas = () => vis.map((x) => ({ Aluno: x.aluno_nome, "Resp. financeiro": x.resp_nome || "", "CPF do responsável": x.resp_cpf ? fmtCPF(x.resp_cpf) : "", Escola: x.escola_nome, "Mês de referência": mesRef(x.vencimento), Parcela: numParcTxt(x), "Valor do boleto": Number(x.valor), Vencimento: dataBR(x.vencimento), Boleto: x.boleto_emitido ? "Emitido" : "Não emitido", "Data de emissão": dataBR(x.boleto_data) }));
+  const linhas = () => vis.map((x) => ({ Aluno: x.aluno_nome, "Resp. financeiro": x.resp_nome || "", "CPF do responsável": x.resp_cpf ? fmtCPF(x.resp_cpf) : "", Escola: x.escola_nome, "Mês de referência": mesRef(x.vencimento), Parcela: numParcTxt(x), "Valor do boleto": Number(x.valor), Vencimento: dataBR(x.vencimento), Boleto: x.boleto_atualizar ? "Substituir (valor mudou)" : x.boleto_emitido ? "Emitido" : "Não emitido", "Data de emissão": dataBR(x.boleto_data) }));
   $("#bXl").onclick = () => exportXLSX(linhas(), `boletos-${ano}-${mm}`);
   $("#bPdf").onclick = () => relatorioPDF(`Controle de boletos — ${MESES[mes - 1]}/${ano}`, linhas().map((l) => ({ ...l, "Valor do boleto": money(l["Valor do boleto"]) })));
 });

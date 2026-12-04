@@ -11,6 +11,7 @@ const numParc = (p) => (p.partes ? `${p.numero} <span class="tag warn" title="1�
 function chaveSN(p, tipo, editavel) {
   const on = tipo === "nf" ? p.nf_emitida : p.boleto_emitido;
   const dica = tipo === "nf" ? (on ? `NF ${p.nf_numero || ""} emitida em ${dataBR(p.nf_data)}` : "Nota fiscal não emitida") : (on ? `Boleto emitido em ${dataBR(p.boleto_data)} ${p.boleto_situacao || ""}` : "Boleto não emitido");
+  if (tipo === "boleto" && on && p.boleto_atualizar) return `<span class="tag warn" title="Valor da mensalidade mudou depois da emissão: emita o boleto novo e marque no Controle de boletos">Substituir</span>`;
   if (!editavel) return `<span class="tag ${on ? "ok" : "off"}" title="${esc(dica)}">${on ? "Sim" : "Não"}</span>`;
   return `<button type="button" class="sn ${on ? "on" : ""}" data-sn="${tipo}" data-id="${p.id}" title="${esc(dica)} — clique para ${on ? "desmarcar" : "marcar"}" aria-pressed="${!!on}"><span>${on ? "SIM" : "NÃO"}</span></button>`;
 }

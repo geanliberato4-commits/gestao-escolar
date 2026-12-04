@@ -242,7 +242,7 @@ const FICHA = {
       <div class="kv" style="margin-top:12px">
         <div><span>Escola</span><b>${esc(m.escola_nome)}</b></div><div><span>Período / horário</span><b>${esc(m.periodo || "")} ${m.hora_entrada ? hora(m.hora_entrada) + "–" + hora(m.hora_saida) : ""}</b></div>
         <div><span>Data</span><b>${dataBR(m.data_matricula)}</b></div><div><span>Resp. financeiro</span><b>${esc(m.resp_nome || "—")}</b></div>
-        <div><span>Mensalidade</span><b class="money">${money(m.valor_mensalidade)} × ${m.num_parcelas}</b></div>
+        <div><span>Mensalidade</span><b class="money">${money(m.valor_mensalidade)} × ${m.num_parcelas}</b> <a class="link small" data-hist="${m.id}">histórico de valores</a></div>
         <div><span>Desconto</span><b>${m.desconto_tipo === "nenhum" ? "—" : m.desconto_tipo === "percentual" ? m.desconto_valor + "%" : money(m.desconto_valor)}${m.aplica_desconto_irmao ? " + irmão" : ""}</b></div>
         <div><span>Por indicação?</span><b>${m.indicacao ? "Sim — " + esc(m.indicador_aluno_nome || m.indicador_nome || "") : "Não"}</b></div>
         <div><span>Convênio servidor público</span><b>${m.convenio_servidor ? `Sim — ${({ pai: "pai", mae: "mãe", ambos: "pai e mãe" })[m.convenio_servidor]} (${String(S.escolas.find((x) => x.id === m.escola_id)?.convenio_servidor_pct ?? 10).replace(".", ",")}% nas mensalidades)` : "Não"}</b></div>
@@ -252,6 +252,7 @@ const FICHA = {
       : vazio("Sem matrículas. Use o botão Matrícula acima.", "clipboard-list");
     $$("[data-ed]", box).forEach((b) => (b.onclick = () => ir(`#/matricula?editar=${b.dataset.ed}`)));
     $$("[data-req]", box).forEach((b) => (b.onclick = () => gerarRequerimento(b.dataset.req)));
+    $$("[data-hist]", box).forEach((b) => (b.onclick = () => historicoValores(mats.find((m) => m.id === b.dataset.hist))));
     $$("[data-con]", box).forEach((b) => (b.onclick = () => ir(`#/aluno/${a.id}?aba=contratos`)));
   },
 

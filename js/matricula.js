@@ -212,7 +212,9 @@ rota("matricula", async (main, _, p) => {
     <div class="c3"><label>Data</label><input type="date" name="data_matricula" value="${esc(base.data_matricula)}"></div>
     <div class="c5 ${editando ? "" : "hidden"}"><label>Motivo (cancelamento/transferência)</label><input name="motivo_encerramento" value="${esc(base.motivo_encerramento)}"></div>
     <div><label>Observações</label><textarea name="obs">${esc(base.obs)}</textarea></div>
-    ${!editando ? `<div><label class="chk"><input type="checkbox" id="gerarParc" checked> Gerar as mensalidades automaticamente</label></div>` : `<div><label class="chk"><input type="checkbox" id="regerar"> Regerar mensalidades com as novas condições (só parcelas sem pagamento)</label></div>`}
+    ${!editando ? `<div><label class="chk"><input type="checkbox" id="gerarParc" checked> Gerar as mensalidades automaticamente</label></div>` : `<div class="msg" style="margin:0"><i data-lucide="refresh-cw"></i><div><b>Mudou o valor ou os descontos?</b> Ao salvar, o sistema atualiza sozinho só as mensalidades <b>futuras, ainda não vencidas e sem pagamento</b>. Pagas, vencidas e em atraso continuam como estão.
+        <div class="row" style="gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap"><label style="margin:0">Novo valor vale para vencimentos a partir de</label><input type="date" id="vigencia" value="${hojeISO()}" min="${hojeISO()}" style="width:auto"></div></div></div>
+      <div><label class="chk"><input type="checkbox" id="regerar"> Refazer <b>todas</b> as mensalidades sem pagamento (inclusive as vencidas) — use só para corrigir erro de cadastro</label></div>`}
   </div>`;
 
   desenharAluno(); desenharResp(); desenharFin();
@@ -277,9 +279,12 @@ rota("matricula", async (main, _, p) => {
         const condMudou = chave(cond) !== chave(editando.cond_primeira);
         if ($("#regerar")?.checked) reg.cond_primeira = cond;
         mat = await q(sb.from("matriculas").update(reg).eq("id", editando.id).select().single());
-        if ((editando.convenio_servidor || null) !== (reg.convenio_servidor || null) && !$("#regerar")?.checked) {
-          const nr = await q(sb.rpc("recalcular_descontos", { p_matricula: mat.id }));
-          toast(`Convênio ${reg.convenio_servidor ? "aplicado" : "retirado"}: ${nr} mensalidade(s) futura(s) sem pagamento recalculada(s).`);
+        // valor/descontos mudaram → atualiza só as mensalidades futuras elegíveis (e registra o histórico)
+        const numMud = (k) => Number(editando[k] || 0) !== Number(reg[k] || 0), txtMud = (k) => String(editando[k] || "") !== String(reg[k] || "");
+        const finMudou = numMud("valor_mensalidade") || numMud("desconto_valor") || txtMud("desconto_tipo") || txtMud("convenio_servidor") || !!editando.aplica_desconto_irmao !== !!reg.aplica_desconto_irmao;
+        if (finMudou && !$("#regerar")?.checked) {
+          const r = await q(sb.rpc("atualizar_mensalidades_futuras", { p_matricula: mat.id, p_vigencia: $("#vigencia")?.value || hojeISO(), p_valor_anterior: Number(editando.valor_mensalidade) || null, p_desc_anterior: null }));
+          resultadoAtualizacao(r, editando, mat);
         }
         if (condMudou && !$("#regerar")?.checked) { await q(sb.rpc("aplicar_condicao_primeira", { p_matricula: mat.id, p_cond: cond })); toast("Condição da 1ª parcela aplicada (demais mensalidades não mudaram)."); }
         if ($("#regerar")?.checked) { const n = await q(sb.rpc("gerar_parcelas", { p_matricula: mat.id, p_regerar: true })); toast(`${n} mensalidade(s) regerada(s).`); }
@@ -305,6 +310,37 @@ async function tratarEncerramento(mat) {
     if (!pode("financeiro")) return toast("Peça ao financeiro para cancelar as parcelas futuras.", true);
     await tenta(() => q(sb.from("parcelas").update({ status: "cancelada", obs: "Cancelada por encerramento da matrícula em " + dataBR(hojeISO()) }).in("id", abertas.map((p) => p.id))), "Parcelas futuras canceladas.");
   }
+}
+
+/* resumo da atualização automática das mensalidades futuras */
+function resultadoAtualizacao(r, antes, mat) {
+  if (!r) return;
+  const ps = r.parcelas || [], bol = ps.filter((p) => p.boleto_emitido);
+  if (!r.atualizadas) { toast("Matrícula salva. Nenhuma mensalidade futura precisou mudar."); return; }
+  modal({
+    title: "Mensalidades futuras atualizadas", size: "lg",
+    body: `<p>${Number(antes.valor_mensalidade) !== Number(mat.valor_mensalidade) ? `Mensalidade alterada de <b>${money(antes.valor_mensalidade)}</b> para <b>${money(mat.valor_mensalidade)}</b>. ` : ""}Vigência: vencimentos a partir de <b>${dataBR(r.vigencia)}</b>.</p>
+      <p><b>${r.atualizadas}</b> mensalidade(s) futura(s) atualizada(s) no financeiro e no controle de boletos. Pagas, vencidas e em atraso não foram alteradas.</p>
+      <div class="scroll" style="box-shadow:none;margin:10px 0"><table><thead><tr><th>Parcela</th><th>Vencimento</th><th class="num">Antes</th><th class="num">Agora</th><th>Boleto</th></tr></thead><tbody>
+        ${ps.map((p) => `<tr><td>${p.numero}</td><td>${dataBR(p.vencimento)}</td><td class="num money">${money(p.de)}</td><td class="num money"><b>${money(p.para)}</b></td><td>${p.boleto_emitido ? '<span class="tag warn">já emitido — substituir</span>' : '<span class="muted small">não emitido</span>'}</td></tr>`).join("")}
+      </tbody></table></div>
+      ${bol.length ? `<div class="msg warn"><i data-lucide="alert-triangle"></i><div><b>${bol.length} boleto(s) já emitido(s) estão com valor antigo.</b> O sistema não altera boletos no banco: emita os boletos novos (ou atualize os títulos) na plataforma de cobrança. Eles ficam marcados como <b>"Substituir"</b> no Controle de boletos até você marcar o novo como emitido.</div></div>` : ""}
+      <p class="small muted">A alteração ficou registrada no histórico da matrícula (valor anterior, novo valor, data, usuário e vigência).</p>`,
+    acts: [...(bol.length ? [{ label: "Abrir controle de boletos", cls: "sec", onClick: () => ir(`#/boletos?ano=${bol[0].vencimento.slice(0, 4)}&mes=${Number(bol[0].vencimento.slice(5, 7))}&st=subst`) }] : []), { label: "OK" }],
+  });
+}
+
+/* histórico de alterações de valor de uma matrícula */
+async function historicoValores(mat) {
+  const { data, error } = await sb.from("historico_mensalidade").select("*").eq("matricula_id", mat.id).order("em", { ascending: false });
+  modal({
+    title: "Histórico de valores da mensalidade", size: "lg",
+    body: error ? `<div class="msg err">${esc(erroAmigavel(error))}</div>` : !(data || []).length ? vazio("Nenhuma alteração de valor registrada.", "history") :
+      `<div class="scroll" style="box-shadow:none"><table><thead><tr><th>Data</th><th>Usuário</th><th class="num">Valor anterior</th><th class="num">Novo valor</th><th>Vigência</th><th class="num">Parcelas</th><th class="num">Boletos a substituir</th></tr></thead><tbody>
+      ${data.map((h) => `<tr><td>${dataHora(h.em)}</td><td>${esc(h.usuario_nome || "—")}</td><td class="num money">${h.valor_anterior != null ? money(h.valor_anterior) : "—"}</td><td class="num money"><b>${money(h.valor_novo)}</b>${Number(h.desconto_novo) ? `<div class="small muted">desconto ${money(h.desconto_novo)}</div>` : ""}</td><td>a partir de ${dataBR(h.vigencia)}</td><td class="num">${h.parcelas_atualizadas}</td><td class="num">${h.boletos_a_substituir || "—"}</td></tr>`).join("")}
+      </tbody></table></div>`,
+    acts: [{ label: "Fechar" }],
+  });
 }
 
 function posMatricula(mat, aluno) {
